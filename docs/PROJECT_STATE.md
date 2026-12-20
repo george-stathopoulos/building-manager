@@ -1,6 +1,13 @@
 # SAMOU 4 — project state
 
-Updated 2026-11-12.
+Updated 2026-12-20.
+
+## Delivery levels and real heating balances — 2026-12-20
+
+- `0026_fuel_delivery_levels.sql` adds optional `before_cm`/`after_cm` to deliveries and records 31/81 cm for 2026-12-03. A tank reading saved after a same-day refill had counted the delivery twice (1,620 L instead of 620 L).
+- When a delivery has `before_cm`, the consumption model uses it instead of that day's tank reading. `after_cm` is for the record and the litres check only.
+- Heating balances may be negative. They are estimates, not invoices.
+- Known limit: a delivery inside an excluded interval (no heating hours) does not enter the weighted price. Save a reading on the delivery date.
 
 ## A3 regular communal expense setting — published
 

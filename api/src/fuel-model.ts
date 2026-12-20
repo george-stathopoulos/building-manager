@@ -1,7 +1,7 @@
 export type FuelApartment={id:string;code:string;heating_share_bp:number};
 export type FuelReading={apartment_id:string;measured_on:string;reading:number};
 export type FuelTank={measured_on:string;centimeters:number};
-export type FuelDelivery={delivered_on:string;liters:number;cost_cents?:number};
+export type FuelDelivery={delivered_on:string;liters:number;cost_cents?:number;before_cm?:number|null};
 export type FuelPayment={apartment_id:string;paid_on:string;amount_cents:number};
 export type FuelOpening={apartment_id:string;as_of:string;deposited_cents:number;estimated_consumed_cents:number;note:string};
 export type FuelSettings={liters_per_cm:number;price_cents_per_liter:number};
@@ -24,7 +24,12 @@ function distribute(total:number,weights:number[]):number[]{
  return allocated;
 }
 export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];excluded:string[];periodCount:number;inventory_price_cents_per_liter:number|null;inventory_price_estimated:boolean}{
- const tank=[...input.tank].sort((a,b)=>a.measured_on.localeCompare(b.measured_on));
+ // A tank reading on a delivery day may have been taken after the refill. When the delivery
+ // records the level before it, use that level: the delivered liters are added separately.
+ const tank=input.tank.map(t=>{
+  const levels=input.deliveries.filter(d=>d.delivered_on===t.measured_on&&typeof d.before_cm==='number').map(d=>d.before_cm as number);
+  return levels.length?{...t,centimeters:Math.min(...levels)}:t;
+ }).sort((a,b)=>a.measured_on.localeCompare(b.measured_on));
  const readingsByKey=new Map(input.readings.map(r=>[r.measured_on+'|'+r.apartment_id,r.reading]));
  const accounts=input.apartments.map(a=>({
   apartment_code:a.code,opening:input.openings.find(o=>o.apartment_id===a.id)||null,
@@ -105,7 +110,8 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
    const newDeposits=input.payments.filter(p=>p.apartment_id===apt.id&&p.paid_on>account.opening!.as_of).reduce((n,p)=>n+p.amount_cents,0);
    account.deposits_cents=account.opening.deposited_cents+newDeposits;
    account.estimated_cost_cents+=account.opening.estimated_consumed_cents;
-   account.estimated_balance_cents=Math.max(0,account.deposits_cents-account.estimated_cost_cents);
+   // Negative means estimated consumption exceeds deposits; never hide it.
+   account.estimated_balance_cents=account.deposits_cents-account.estimated_cost_cents;
   }
   // Prefer observed post-settlement hourly cost when available. Until new
   // readings exist, use this apartment's historical allocated cost per meter-hour.

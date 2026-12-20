@@ -19,7 +19,7 @@ describe('fuel inventory costing',()=>{
   // 400 L consumed leaves 400 L at the same weighted unit price.
   expect(r.inventory_price_cents_per_liter).toBeCloseTo(129.375,3);
   expect(r.accounts[0].deposits_cents).toBe(30967);
-  expect(r.accounts[0].estimated_balance_cents).toBe(0); // consumption exceeds credit
+  expect(r.accounts[0].estimated_balance_cents).toBe(30967-51750); // consumption exceeds credit: shown as negative
  });
  it('keeps historical credit and adds new deposit without converting either to fixed liters',()=>{
   const r=calculateFuelAccounts({...base,tank:[{measured_on:'2026-01-01',centimeters:15}],readings:[],deliveries:[],openings:[{apartment_id:'a',as_of:'2025-12-31',deposited_cents:50000,estimated_consumed_cents:44033,note:'historical'}],payments:[{apartment_id:'a',paid_on:'2026-01-15',amount_cents:25000}]});

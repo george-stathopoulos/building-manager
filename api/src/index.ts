@@ -16,6 +16,10 @@ function permittedOrigin(req:Request,env:Env){const o=req.headers.get('Origin');
 function response(req:Request,env:Env,obj:unknown,status=200){const origin=req.headers.get('Origin');const headers=new Headers({'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Vary':'Origin'});if(origin&&permittedOrigin(req,env)){headers.set('Access-Control-Allow-Origin',origin);headers.set('Access-Control-Allow-Headers','Content-Type, Authorization');headers.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');}return new Response(JSON.stringify(obj),{status,headers});}
 function fail(req:Request,env:Env,message:string,status=400){return response(req,env,{error:message},status);}
 function validPin(pin:unknown):pin is string{return typeof pin==='string'&&/^\d{4}$/.test(pin);}
+// Optional measured tank levels around a delivery; a refill must raise the level.
+const LEVELS_ERROR='Ελέγξτε τη στάθμη πριν και μετά την παράδοση. Η στάθμη μετά πρέπει να είναι μεγαλύτερη.';
+const validLevel=(x:unknown)=>x===null||(typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=10000);
+const validLevels=(before:unknown,after:unknown)=>validLevel(before)&&validLevel(after)&&(before===null||after===null||(after as number)>(before as number));
 function defaultPin(code:string){const i=['A1','A2','A3','B1','B2','B3'].indexOf(code);return i<0?null:String(i+1).padStart(4,'0');}
 type PinCredential={apartment_id:string;user_id:string;salt:string;pin_hash:string;must_change:number};
 async function pinCredential(env:Env,apartmentId:string){return env.DB.prepare('SELECT * FROM apartment_pin_credentials WHERE apartment_id=?').bind(apartmentId).first<PinCredential>();}
@@ -186,7 +190,7 @@ export default {
     const rs=(await env.DB.prepare('SELECT r.id,a.code AS apartment_code,r.reading,r.measured_on FROM heating_readings r JOIN apartments a ON a.id=r.apartment_id ORDER BY r.measured_on DESC,a.code LIMIT 500').all<{id:string;apartment_code:string;reading:number;measured_on:string}>()).results;
     const tank=await env.DB.prepare('SELECT measured_on,centimeters FROM tank_measurements ORDER BY measured_on DESC LIMIT 1').first<{measured_on:string;centimeters:number}>();
     const tank_history=(await env.DB.prepare('SELECT id,measured_on,centimeters FROM tank_measurements ORDER BY measured_on DESC LIMIT 100').all<{id:string;measured_on:string;centimeters:number}>()).results;
-    const fuel_deliveries=canReview?(await env.DB.prepare('SELECT id,delivered_on,liters,cost_cents,note FROM fuel_deliveries ORDER BY delivered_on DESC LIMIT 500').all()).results:[];
+    const fuel_deliveries=canReview?(await env.DB.prepare('SELECT id,delivered_on,liters,cost_cents,note,before_cm,after_cm FROM fuel_deliveries ORDER BY delivered_on DESC LIMIT 500').all()).results:[];
     const accessible=new Set(a.filter(x=>!own||own.includes(x.id)).map(x=>x.code));
     return response(req,env,{role:effectiveRole,email:user.email,my_apartments:[...accessible],apartments:a.filter(x=>accessible.has(x.code)),expenses:canReview?es:[],fuel_deliveries,payments:ps.filter(x=>accessible.has(x.apartment_code)),readings:rs.filter(x=>accessible.has(x.apartment_code)),tank:canReview?tank:null,tank_history:canReview?tank_history:[]});
    }
@@ -195,7 +199,7 @@ export default {
     const apartments=(await env.DB.prepare('SELECT id,code,heating_share_bp FROM apartments ORDER BY code').all<FuelApartment>()).results;
     const readings=(await env.DB.prepare('SELECT apartment_id,measured_on,reading FROM heating_readings ORDER BY measured_on').all<FuelReading>()).results;
     const tank=(await env.DB.prepare('SELECT measured_on,centimeters FROM tank_measurements ORDER BY measured_on').all<FuelTank>()).results;
-    const deliveries=(await env.DB.prepare('SELECT delivered_on,liters,cost_cents FROM fuel_deliveries ORDER BY delivered_on').all<FuelDelivery>()).results;
+    const deliveries=(await env.DB.prepare('SELECT delivered_on,liters,cost_cents,before_cm FROM fuel_deliveries ORDER BY delivered_on').all<FuelDelivery>()).results;
     const payments=(await env.DB.prepare("SELECT apartment_id,paid_on,amount_cents FROM payments WHERE kind='heating' ORDER BY paid_on").all<FuelPayment>()).results;
     const openings=(await env.DB.prepare('SELECT apartment_id,as_of,deposited_cents,estimated_consumed_cents,note FROM fuel_openings').all<FuelOpening>()).results;
     const settings=await env.DB.prepare('SELECT liters_per_cm,price_cents_per_liter FROM fuel_settings WHERE id=1').first<FuelSettings>();
@@ -756,18 +760,22 @@ export default {
    if(path==='/api/fuel-deliveries/update'&&method==='POST'){
     const b=await jsonBody(req);
     if(typeof b.id!=='string'||b.id.length>100||!validDate(b.delivered_on)||typeof b.liters!=='number'||!Number.isFinite(b.liters)||b.liters<=0||!cents(b.cost_cents)||typeof b.note!=='string'||b.note.length>500)return fail(req,env,'Ελέγξτε τα στοιχεία του ανεφοδιασμού.');
-    const before=await env.DB.prepare('SELECT id,delivered_on,liters,cost_cents,note FROM fuel_deliveries WHERE id=?').bind(b.id).first();
+    const before=await env.DB.prepare('SELECT id,delivered_on,liters,cost_cents,note,before_cm,after_cm FROM fuel_deliveries WHERE id=?').bind(b.id).first<{before_cm:number|null;after_cm:number|null}>();
     if(!before)return fail(req,env,'Ο ανεφοδιασμός δεν βρέθηκε.',404);
-    const after={delivered_on:b.delivered_on,liters:b.liters,cost_cents:b.cost_cents,note:b.note};
+    // Older app versions do not send levels: keep the stored ones instead of clearing them.
+    const before_cm=b.before_cm===undefined?before.before_cm:b.before_cm,after_cm=b.after_cm===undefined?before.after_cm:b.after_cm;
+    if(!validLevels(before_cm,after_cm))return fail(req,env,LEVELS_ERROR);
+    const after={delivered_on:b.delivered_on,liters:b.liters,cost_cents:b.cost_cents,note:b.note,before_cm,after_cm};
     await env.DB.batch([
-      env.DB.prepare('UPDATE fuel_deliveries SET delivered_on=?,liters=?,cost_cents=?,note=? WHERE id=?').bind(b.delivered_on,b.liters,b.cost_cents,b.note,b.id),
+      env.DB.prepare('UPDATE fuel_deliveries SET delivered_on=?,liters=?,cost_cents=?,note=?,before_cm=?,after_cm=? WHERE id=?').bind(b.delivered_on,b.liters,b.cost_cents,b.note,before_cm,after_cm,b.id),
       audit(env,user.id,'fuel_delivery_updated','fuel_delivery',b.id,{before,after})
     ]);
     return response(req,env,{ok:true,updated:true});
    }
    if(path==='/api/fuel-deliveries'&&method==='POST'){
     const b=await jsonBody(req);if(!validDate(b.delivered_on)||typeof b.liters!=='number'||!Number.isFinite(b.liters)||b.liters<=0||!cents(b.cost_cents)||String(b.note||'').length>500)return fail(req,env,'Ελέγξτε τα στοιχεία παράδοσης πετρελαίου.');
-    const id=uuid();await env.DB.batch([env.DB.prepare('INSERT INTO fuel_deliveries(id,delivered_on,liters,cost_cents,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)').bind(id,b.delivered_on,b.liters,b.cost_cents,String(b.note||''),user.id,iso()),audit(env,user.id,'fuel_delivery_created','fuel_delivery',id)]);return response(req,env,{id},201);
+    const before_cm=b.before_cm??null,after_cm=b.after_cm??null;if(!validLevels(before_cm,after_cm))return fail(req,env,LEVELS_ERROR);
+    const id=uuid();await env.DB.batch([env.DB.prepare('INSERT INTO fuel_deliveries(id,delivered_on,liters,cost_cents,note,before_cm,after_cm,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,b.delivered_on,b.liters,b.cost_cents,String(b.note||''),before_cm,after_cm,user.id,iso()),audit(env,user.id,'fuel_delivery_created','fuel_delivery',id)]);return response(req,env,{id},201);
    }
    if(path==='/api/residents'&&method==='POST'){
     const b=await jsonBody(req);
