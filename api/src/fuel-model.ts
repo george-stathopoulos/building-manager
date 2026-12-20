@@ -10,9 +10,12 @@ export type FuelAccount={
  apartment_code:string;opening:FuelOpening|null;deposits_cents:number|null;
  estimated_cost_cents:number;estimated_balance_cents:number|null;
  hours:number;estimated_liters:number;estimated_hourly_cost_cents:number|null;
- remaining_hours:number|null;periods:FuelPeriod[];historical_periods:FuelPeriod[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
+ remaining_hours:number|null;credit_liters:number|null;periods:FuelPeriod[];historical_periods:FuelPeriod[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
 };
-type Input={apartments:FuelApartment[];readings:FuelReading[];tank:FuelTank[];deliveries:FuelDelivery[];payments:FuelPayment[];openings:FuelOpening[];settings:FuelSettings;settledThrough:string};
+type Input={apartments:FuelApartment[];readings:FuelReading[];tank:FuelTank[];deliveries:FuelDelivery[];payments:FuelPayment[];openings:FuelOpening[];settings:FuelSettings;settledThrough:string;sharedFuel?:Record<string,string>};
+// Prepaid fuel keeps the price it was bought at. Each apartment burns its oldest lot first.
+type Lot={cents:number;price:number;from:string};
+type Pool={lots:Lot[];debt:number};
 function distribute(total:number,weights:number[]):number[]{
  const totalWeight=weights.reduce((a,b)=>a+b,0);
  if(totalWeight<=0)return weights.map(()=>0);
@@ -35,7 +38,7 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
   apartment_code:a.code,opening:input.openings.find(o=>o.apartment_id===a.id)||null,
   deposits_cents:null as number|null,estimated_cost_cents:0,estimated_balance_cents:null as number|null,
   hours:0,estimated_liters:0,estimated_hourly_cost_cents:null as number|null,
-  remaining_hours:null as number|null,periods:[] as FuelPeriod[],historical_periods:[] as FuelPeriod[],historical_hours:0,historical_liters:0,historical_cost_cents:0,historical_arrears_cents:0,warnings:[] as string[]
+  remaining_hours:null as number|null,credit_liters:null as number|null,periods:[] as FuelPeriod[],historical_periods:[] as FuelPeriod[],historical_hours:0,historical_liters:0,historical_cost_cents:0,historical_arrears_cents:0,warnings:[] as string[]
  }));
  const excluded:string[]=[];
  // Moving weighted-average inventory: value stock at the first measured tank level
@@ -43,9 +46,50 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
  // The baseline price is only a valuation assumption for stock without a purchase history.
  let inventoryLiters=Math.max(0,(tank[0]?.centimeters||0)*input.settings.liters_per_cm);
  let inventoryValueCents=inventoryLiters*input.settings.price_cents_per_liter;
- let allWeightedHours=0,allFuelCost=0,periodCount=0;
+ let allWeightedHours=0,allFuelLiters=0,periodCount=0;
+ const deliveryPrice=(d:FuelDelivery)=>d.cost_cents!==undefined?d.cost_cents/d.liters:input.settings.price_cents_per_liter;
+ const days=(a:string,b:string)=>Math.abs(Date.parse(a)-Date.parse(b));
+ // A deposit pays for the delivery closest to it in time (the later one on a tie).
+ const paidDelivery=(date:string)=>[...input.deliveries].sort((a,b)=>days(a.delivered_on,date)-days(b.delivered_on,date)||b.delivered_on.localeCompare(a.delivered_on))[0];
+ // Without credit, fuel is charged at the latest price delivered before the period ended.
+ const latestPrice=(before:string)=>{const d=input.deliveries.filter(x=>x.delivered_on<before).sort((a,b)=>b.delivered_on.localeCompare(a.delivered_on))[0];return d?deliveryPrice(d):input.settings.price_cents_per_liter;};
+ // Average price of the stock at each measurement: the price carried by opening credit.
+ const stockPrice=new Map<string,number>();
+ const pools=new Map<string,Pool>();
+ const poolCode=(code:string)=>input.sharedFuel?.[code]??code;
+ const poolFor=(code:string):Pool=>{
+  const key=poolCode(code),known=pools.get(key);if(known)return known;
+  const pool:Pool={lots:[],debt:0};pools.set(key,pool);
+  for(const apt of input.apartments.filter(a=>poolCode(a.code)===key)){
+   const opening=input.openings.find(o=>o.apartment_id===apt.id);if(!opening||opening.as_of<input.settledThrough)continue;
+   const credit=opening.deposited_cents-opening.estimated_consumed_cents;
+   if(credit>0)pool.lots.push({cents:credit,price:stockPrice.get(opening.as_of)??input.settings.price_cents_per_liter,from:opening.as_of});
+   if(credit<0)pool.debt-=credit;
+   for(const p of input.payments.filter(p=>p.apartment_id===apt.id&&p.paid_on>opening.as_of)){
+    const d=paidDelivery(p.paid_on);
+    pool.lots.push({cents:p.amount_cents,price:d?deliveryPrice(d):input.settings.price_cents_per_liter,from:d?d.delivered_on:p.paid_on});
+   }
+  }
+  pool.lots.sort((a,b)=>a.from.localeCompare(b.from));
+  return pool;
+ };
+ const settleDebt=(pool:Pool,before:string)=>{for(const lot of pool.lots)if(lot.from<before&&pool.debt>0){const x=Math.min(lot.cents,pool.debt);lot.cents-=x;pool.debt-=x;}};
+ const burn=(pool:Pool,liters:number,before:string)=>{
+  settleDebt(pool,before);
+  let left=liters,cost=0;
+  for(const lot of pool.lots){
+   if(lot.from>=before||lot.price<=0)continue;
+   const used=Math.min(left,lot.cents/lot.price);
+   left-=used;lot.cents-=used*lot.price;cost+=used*lot.price;
+  }
+  if(left>1e-9){const unpaid=left*latestPrice(before);cost+=unpaid;pool.debt+=unpaid;}
+  return cost;
+ };
  let inventoryPriceEstimated=inventoryLiters>0;
+ if(tank[0])stockPrice.set(tank[0].measured_on,input.settings.price_cents_per_liter);
  for(let t=1;t<tank.length;t++){
+  // Excluded periods leave the stock, and therefore its price, unchanged.
+  stockPrice.set(tank[t].measured_on,inventoryLiters>0?inventoryValueCents/inventoryLiters:input.settings.price_cents_per_liter);
   const start=tank[t-1],end=tank[t];
   const changes=input.apartments.map(a=>{
    const prev=readingsByKey.get(start.measured_on+'|'+a.id),next=readingsByKey.get(end.measured_on+'|'+a.id);
@@ -71,14 +115,22 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
   }
   const averageCost=inventoryLiters>0?inventoryValueCents/inventoryLiters:input.settings.price_cents_per_liter;
   const totalLitersCenti=Math.round(liters*100);
-  const costCents=Math.round(liters*averageCost);
-  inventoryLiters=Math.max(0,inventoryLiters-liters);
-  inventoryValueCents=Math.max(0,inventoryValueCents-costCents);
   const weighted=hours.map((v,i)=>v*input.apartments[i].heating_share_bp);
   const portions=distribute(totalLitersCenti,hours);
-  const costs=distribute(costCents,weighted);
+  const totalWeighted=weighted.reduce((a,b)=>a+b,0);
   const isHistorical=end.measured_on<=input.settledThrough;
-  if(!isHistorical){allWeightedHours+=weighted.reduce((a,b)=>a+b,0);allFuelCost+=costCents;periodCount++;}
+  // Settled history stays at the average price. New fuel is charged from each apartment's own lots.
+  const costs=isHistorical||totalWeighted<=0||start.measured_on<input.settledThrough
+   ?distribute(Math.round(liters*averageCost),weighted)
+   :input.apartments.map((apt,i)=>{
+    const opening=accounts[i].opening,share=liters*weighted[i]/totalWeighted;
+    if(opening&&start.measured_on<opening.as_of)return Math.round(share*averageCost);
+    return share>0?Math.round(burn(poolFor(apt.code),share,end.measured_on)):0;
+   });
+  inventoryLiters=Math.max(0,inventoryLiters-liters);
+  inventoryValueCents=Math.max(0,inventoryValueCents-costs.reduce((a,b)=>a+b,0));
+  stockPrice.set(end.measured_on,inventoryLiters>0?inventoryValueCents/inventoryLiters:averageCost);
+  if(!isHistorical){allWeightedHours+=weighted.reduce((a,b)=>a+b,0);allFuelLiters+=liters;periodCount++;}
   accounts.forEach((account,i)=>{
    const part={start:start.measured_on,end:end.measured_on,hours:hours[i],liters:portions[i]/100,cost_cents:costs[i]};
    if(isHistorical){
@@ -100,8 +152,10 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
    }
   });
  }
+ const lastDate=tank[tank.length-1]?.measured_on??input.settledThrough;
  accounts.forEach((account,i)=>{
   const apt=input.apartments[i];
+  const pool=poolFor(apt.code);settleDebt(pool,'9999');
   account.hours=Math.round(account.hours*100)/100;
   account.estimated_liters=Math.round(account.estimated_liters*100)/100;
   account.historical_hours=Math.round(account.historical_hours*100)/100;
@@ -112,16 +166,21 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
    account.estimated_cost_cents+=account.opening.estimated_consumed_cents;
    // Negative means estimated consumption exceeds deposits; never hide it.
    account.estimated_balance_cents=account.deposits_cents-account.estimated_cost_cents;
+   // Shared fuel is reported once, on the apartment that holds the credit.
+   account.credit_liters=poolCode(apt.code)===apt.code?Math.round(pool.lots.reduce((n,l)=>n+(l.price>0?l.cents/l.price:0),0)*100)/100:0;
   }
-  // Prefer observed post-settlement hourly cost when available. Until new
+  // Prefer observed post-settlement consumption when available. Until new
   // readings exist, use this apartment's historical allocated cost per meter-hour.
   // Historic settlement remains closed: this benchmark is for forecasts only.
   if(allWeightedHours>0){
-   account.estimated_hourly_cost_cents=Math.round(allFuelCost*apt.heating_share_bp/allWeightedHours*100)/100;
+   const litersPerHour=allFuelLiters*apt.heating_share_bp/allWeightedHours;
+   const next=pool.lots.find(l=>l.cents>0.5)?.price??latestPrice(lastDate);
+   account.estimated_hourly_cost_cents=Math.round(litersPerHour*next*100)/100;
+   if(account.credit_liters!==null&&litersPerHour>0)account.remaining_hours=Math.round(account.credit_liters/litersPerHour*100)/100;
   }else if(account.historical_hours>0&&account.historical_cost_cents>0){
    account.estimated_hourly_cost_cents=Math.round(account.historical_cost_cents/account.historical_hours*100)/100;
   }
-  if(account.estimated_balance_cents!==null&&account.estimated_hourly_cost_cents!==null&&account.estimated_hourly_cost_cents>0){
+  if(account.remaining_hours===null&&account.estimated_balance_cents!==null&&account.estimated_hourly_cost_cents!==null&&account.estimated_hourly_cost_cents>0){
    account.remaining_hours=Math.round(Math.max(0,account.estimated_balance_cents)/account.estimated_hourly_cost_cents*100)/100;
   }
   if(excluded.length)account.warnings.push(excluded.length+' heating periods excluded from estimates');

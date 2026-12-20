@@ -28,6 +28,36 @@ describe('refill counted once',()=>{
  });
 });
 
+describe('each apartment pays for its own fuel',()=>{
+ const history:[string,number,number[]][]=[
+  ['2025-12-08',90,[1946.48,639.42,2070.91,1543.63,2999.05,3648.77]],['2026-01-13',52,[1982.98,641.06,2105.45,1576.84,2999.05,3707.19]],
+  ['2026-01-20',42,[1998.14,641.06,2120.54,1589.56,2999.05,3724.73]],['2026-03-26',35,[2087.98,642.27,2188.87,1636.1,2999.05,3846.24]],
+  ['2026-04-22',30,april],['2026-12-03',81,april],['2026-12-20',50,december]];
+ const paid:[string,string,number][]=[['A3','2026-11-30',25000],['B1','2026-12-01',25000],['A1','2026-12-02',25000],['B3','2026-12-03',50000]];
+ const run=(days=history,payments=paid,extra:any[]=[])=>calculateFuelAccounts({
+  apartments:codes.map((code,i)=>({id:code,code,heating_share_bp:shares[i]})),
+  readings:days.flatMap(([d,,v])=>codes.map((c,i)=>({apartment_id:c,measured_on:d,reading:v[i]}))),
+  tank:days.map(([measured_on,centimeters])=>({measured_on,centimeters})),
+  deliveries:[{delivered_on:'2026-01-20',liters:1000,cost_cents:105000},{delivered_on:'2026-12-03',liters:1000,cost_cents:125000,before_cm:31},...extra],
+  payments:payments.map(([apartment_id,paid_on,amount_cents])=>({apartment_id,paid_on,amount_cents})),
+  openings:codes.map(c=>({apartment_id:c,as_of:'2026-04-22',deposited_cents:({A3:5967,B1:7568,B3:48095} as Record<string,number>)[c]??0,estimated_consumed_cents:0,note:''})),
+  settings:{liters_per_cm:20,price_cents_per_liter:100},settledThrough:'2026-04-22',sharedFuel:{A2:'B3'}});
+ const balances=(r:ReturnType<typeof run>)=>r.accounts.map(a=>a.estimated_balance_cents);
+ const total=(r:ReturnType<typeof run>)=>balances(r).reduce<number>((n,x)=>n+x!,0);
+ it('matches the approved December 2026 balances',()=>expect(balances(run())).toEqual([2860,-229,16441,12018,0,84068]));
+ it('gives every remaining litre exactly one owner',()=>{
+  const r=run();
+  expect(Math.abs(total(r)-980*r.inventory_price_cents_per_liter!)).toBeLessThan(3);
+  expect(r.accounts.reduce((n,a)=>n+a.credit_liters!,0)).toBeCloseTo(980,0);
+ });
+ it('keeps old credit at its own price after a dearer refill, and still balances',()=>{
+  const later=december.map((v,i)=>v+[20,1,20,20,0,20][i]);
+  const days:typeof history=[...history,['2027-01-20',30,later],['2027-02-10',60,later.map((v,i)=>v+[10,0,10,10,0,10][i])]];
+  const r=run(days,[...paid,['A1','2027-01-18',50000],['B1','2027-01-19',50000],['A3','2027-01-22',50000]],[{delivered_on:'2027-01-20',liters:1000,cost_cents:150000,before_cm:30}]);
+  expect(Math.abs(total(r)-1180*r.inventory_price_cents_per_liter!)).toBeLessThan(6);
+ });
+});
+
 describe('delivery levels API',()=>{
  let sql:DatabaseSync;const token='1'.repeat(64);
  const prepare=(q:string)=>{let v:any[]=[];const r={bind(...a:any[]){v=a;return r;},async first(){return sql.prepare(q).get(...v)??null;},async all(){return {results:sql.prepare(q).all(...v)};},async run(){return {meta:{changes:Number(sql.prepare(q).run(...v).changes)}};}};return r;};

@@ -16,6 +16,8 @@ function permittedOrigin(req:Request,env:Env){const o=req.headers.get('Origin');
 function response(req:Request,env:Env,obj:unknown,status=200){const origin=req.headers.get('Origin');const headers=new Headers({'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Vary':'Origin'});if(origin&&permittedOrigin(req,env)){headers.set('Access-Control-Allow-Origin',origin);headers.set('Access-Control-Allow-Headers','Content-Type, Authorization');headers.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');}return new Response(JSON.stringify(obj),{status,headers});}
 function fail(req:Request,env:Env,message:string,status=400){return response(req,env,{error:message},status);}
 function validPin(pin:unknown):pin is string{return typeof pin==='string'&&/^\d{4}$/.test(pin);}
+// A2 belongs to the owner and burns the owner's fuel, held on B3.
+const SHARED_FUEL={A2:'B3'};
 // Optional measured tank levels around a delivery; a refill must raise the level.
 const LEVELS_ERROR='Ελέγξτε τη στάθμη πριν και μετά την παράδοση. Η στάθμη μετά πρέπει να είναι μεγαλύτερη.';
 const validLevel=(x:unknown)=>x===null||(typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=10000);
@@ -207,7 +209,7 @@ export default {
     const legacy=(await env.DB.prepare('SELECT apartment_id,as_of,reported_deposited_cents,reported_estimated_consumed_cents FROM fuel_legacy_snapshots').all<{apartment_id:string;as_of:string;reported_deposited_cents:number;reported_estimated_consumed_cents:number}>()).results;
     const settlement=await env.DB.prepare('SELECT settled_through,historical_arrears_cents,credit_status FROM fuel_settlement WHERE id=1').first<{settled_through:string;historical_arrears_cents:number;credit_status:string}>();
     if(!settlement)return fail(req,env,'Δεν έχει οριστεί ακόμη η ημερομηνία εκκαθάρισης θέρμανσης.',503);
-    const model=calculateFuelAccounts({apartments,readings,tank,deliveries,payments,openings,settings,settledThrough:settlement.settled_through});
+    const model=calculateFuelAccounts({apartments,readings,tank,deliveries,payments,openings,settings,settledThrough:settlement.settled_through,sharedFuel:SHARED_FUEL});
     const visible=apartments.filter(a=>!own||own.includes(a.id));
     return response(req,env,{
      settings,settlement,
