@@ -45,6 +45,13 @@ describe('each apartment pays for its own fuel',()=>{
  const balances=(r:ReturnType<typeof run>)=>r.accounts.map(a=>a.estimated_balance_cents);
  const total=(r:ReturnType<typeof run>)=>balances(r).reduce<number>((n,x)=>n+x!,0);
  it('matches the approved December 2026 balances',()=>expect(balances(run())).toEqual([2860,-229,16441,12018,0,84068]));
+ it('marks old credit as used and shows what is left of each deposit',()=>{
+  const [a1,,a3,,,b3]=run().accounts;
+  expect(a3.credit_lots.map(l=>[l.kind,l.amount_cents,l.remaining_cents])).toEqual([['opening',5967,0],['deposit',25000,16441]]);
+  expect(a1.credit_lots.map(l=>[l.kind,l.remaining_cents])).toEqual([['deposit',2860]]);
+  expect(b3.credit_lots[1].remaining_cents).toBe(50000);
+  expect(b3.shared_with).toEqual(['A2']);
+ });
  it('gives every remaining litre exactly one owner',()=>{
   const r=run();
   expect(Math.abs(total(r)-980*r.inventory_price_cents_per_liter!)).toBeLessThan(3);

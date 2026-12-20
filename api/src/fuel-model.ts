@@ -6,15 +6,17 @@ export type FuelPayment={apartment_id:string;paid_on:string;amount_cents:number}
 export type FuelOpening={apartment_id:string;as_of:string;deposited_cents:number;estimated_consumed_cents:number;note:string};
 export type FuelSettings={liters_per_cm:number;price_cents_per_liter:number};
 export type FuelPeriod={start:string;end:string;hours:number;liters:number;cost_cents:number};
+// What was paid, at which price, and how much of it is still unused.
+export type FuelCreditLot={kind:'opening'|'deposit';date:string;amount_cents:number;remaining_cents:number;price_cents_per_liter:number};
 export type FuelAccount={
  apartment_code:string;opening:FuelOpening|null;deposits_cents:number|null;
  estimated_cost_cents:number;estimated_balance_cents:number|null;
  hours:number;estimated_liters:number;estimated_hourly_cost_cents:number|null;
- remaining_hours:number|null;credit_liters:number|null;periods:FuelPeriod[];historical_periods:FuelPeriod[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
+ remaining_hours:number|null;credit_liters:number|null;credit_lots:FuelCreditLot[];shared_with:string[];periods:FuelPeriod[];historical_periods:FuelPeriod[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
 };
 type Input={apartments:FuelApartment[];readings:FuelReading[];tank:FuelTank[];deliveries:FuelDelivery[];payments:FuelPayment[];openings:FuelOpening[];settings:FuelSettings;settledThrough:string;sharedFuel?:Record<string,string>};
 // Prepaid fuel keeps the price it was bought at. Each apartment burns its oldest lot first.
-type Lot={cents:number;price:number;from:string};
+type Lot={cents:number;price:number;from:string;code:string;kind:'opening'|'deposit';date:string;amount:number};
 type Pool={lots:Lot[];debt:number};
 function distribute(total:number,weights:number[]):number[]{
  const totalWeight=weights.reduce((a,b)=>a+b,0);
@@ -38,7 +40,7 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
   apartment_code:a.code,opening:input.openings.find(o=>o.apartment_id===a.id)||null,
   deposits_cents:null as number|null,estimated_cost_cents:0,estimated_balance_cents:null as number|null,
   hours:0,estimated_liters:0,estimated_hourly_cost_cents:null as number|null,
-  remaining_hours:null as number|null,credit_liters:null as number|null,periods:[] as FuelPeriod[],historical_periods:[] as FuelPeriod[],historical_hours:0,historical_liters:0,historical_cost_cents:0,historical_arrears_cents:0,warnings:[] as string[]
+  remaining_hours:null as number|null,credit_liters:null as number|null,credit_lots:[] as FuelCreditLot[],shared_with:[] as string[],periods:[] as FuelPeriod[],historical_periods:[] as FuelPeriod[],historical_hours:0,historical_liters:0,historical_cost_cents:0,historical_arrears_cents:0,warnings:[] as string[]
  }));
  const excluded:string[]=[];
  // Moving weighted-average inventory: value stock at the first measured tank level
@@ -63,11 +65,11 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
   for(const apt of input.apartments.filter(a=>poolCode(a.code)===key)){
    const opening=input.openings.find(o=>o.apartment_id===apt.id);if(!opening||opening.as_of<input.settledThrough)continue;
    const credit=opening.deposited_cents-opening.estimated_consumed_cents;
-   if(credit>0)pool.lots.push({cents:credit,price:stockPrice.get(opening.as_of)??input.settings.price_cents_per_liter,from:opening.as_of});
+   if(credit>0)pool.lots.push({cents:credit,price:stockPrice.get(opening.as_of)??input.settings.price_cents_per_liter,from:opening.as_of,code:apt.code,kind:'opening',date:opening.as_of,amount:credit});
    if(credit<0)pool.debt-=credit;
    for(const p of input.payments.filter(p=>p.apartment_id===apt.id&&p.paid_on>opening.as_of)){
     const d=paidDelivery(p.paid_on);
-    pool.lots.push({cents:p.amount_cents,price:d?deliveryPrice(d):input.settings.price_cents_per_liter,from:d?d.delivered_on:p.paid_on});
+    pool.lots.push({cents:p.amount_cents,price:d?deliveryPrice(d):input.settings.price_cents_per_liter,from:d?d.delivered_on:p.paid_on,code:apt.code,kind:'deposit',date:p.paid_on,amount:p.amount_cents});
    }
   }
   pool.lots.sort((a,b)=>a.from.localeCompare(b.from));
@@ -166,6 +168,8 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
    account.estimated_cost_cents+=account.opening.estimated_consumed_cents;
    // Negative means estimated consumption exceeds deposits; never hide it.
    account.estimated_balance_cents=account.deposits_cents-account.estimated_cost_cents;
+   account.credit_lots=pool.lots.filter(l=>l.code===apt.code).map(l=>({kind:l.kind,date:l.date,amount_cents:l.amount,remaining_cents:Math.round(l.cents),price_cents_per_liter:l.price}));
+   account.shared_with=poolCode(apt.code)===apt.code?input.apartments.filter(a=>a.code!==apt.code&&poolCode(a.code)===apt.code).map(a=>a.code):[];
    // Shared fuel is reported once, on the apartment that holds the credit.
    account.credit_liters=poolCode(apt.code)===apt.code?Math.round(pool.lots.reduce((n,l)=>n+(l.price>0?l.cents/l.price:0),0)*100)/100:0;
   }

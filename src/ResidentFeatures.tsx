@@ -4,10 +4,11 @@ import {money} from './accounting';
 export type FuelPeriodView={start:string;end:string;hours:number;liters:number;cost_cents:number};
 export type FuelOpeningView={as_of:string;deposited_cents:number;estimated_consumed_cents:number;note:string};
 export type FuelLegacyView={as_of:string;reported_deposited_cents:number;reported_estimated_consumed_cents:number};
+export type FuelCreditLotView={kind:'opening'|'deposit';date:string;amount_cents:number;remaining_cents:number;price_cents_per_liter:number};
 export type FuelAccountView={
  apartment_code:string;opening:FuelOpeningView|null;legacy:FuelLegacyView|null;deposits_cents:number|null;
  estimated_cost_cents:number;estimated_balance_cents:number|null;hours:number;estimated_liters:number;
- estimated_hourly_cost_cents:number|null;remaining_hours:number|null;credit_liters?:number|null;periods:FuelPeriodView[];historical_periods:FuelPeriodView[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
+ estimated_hourly_cost_cents:number|null;remaining_hours:number|null;credit_liters?:number|null;credit_lots?:FuelCreditLotView[];shared_with?:string[];periods:FuelPeriodView[];historical_periods:FuelPeriodView[];historical_hours:number;historical_liters:number;historical_cost_cents:number;historical_arrears_cents:number;warnings:string[];
 };
 export type FuelResponse={
  settlement:{settled_through:string;historical_arrears_cents:number;credit_status:string};settings:{liters_per_cm:number;price_cents_per_liter:number};accounts:FuelAccountView[];
@@ -20,14 +21,24 @@ export type AnnouncementsResponse={announcements:AnnouncementView[];unread_count
 const dateGreek=(date:string)=>new Date(date+'T12:00:00').toLocaleDateString('el-GR');
 const fmtHours=(hours:number)=>hours.toLocaleString('el-GR',{maximumFractionDigits:2})+' ώρες';
 
+function FuelLotStatus({lots,sharedWith=[]}:{lots:FuelCreditLotView[];sharedWith?:string[]}){
+ const liters=(cents:number,price:number)=>(cents/price).toLocaleString('el-GR',{maximumFractionDigits:1})+' L';
+ const eurosPerLiter=(price:number)=>(price/100).toLocaleString('el-GR',{minimumFractionDigits:2,maximumFractionDigits:3})+' €/L';
+ return <>{lots.filter(l=>l.price_cents_per_liter>0).map((l,i)=>{
+  const state=l.remaining_cents<=0?'used':l.remaining_cents<l.amount_cents?'partial':'unused';
+  return <div className="fuel-lot" key={l.date+i}><em className={'fuel-lot-badge fuel-lot-badge--'+state}>{state==='used'?'✓ Έχει χρησιμοποιηθεί':state==='partial'?'Απομένουν '+money(l.remaining_cents):'Δεν έχει χρησιμοποιηθεί'}</em>
+   <span>{lots.length>1&&money(l.amount_cents)+' ('+dateGreek(l.date)+'): '}{state!=='partial'?liters(l.amount_cents,l.price_cents_per_liter):liters(l.remaining_cents,l.price_cents_per_liter)+' από '+liters(l.amount_cents,l.price_cents_per_liter)} με {l.kind==='opening'?'την παλιά τιμή ':''}{eurosPerLiter(l.price_cents_per_liter)}{sharedWith.length>0&&' · μαζί με '+sharedWith.join(', ')}</span></div>;
+ })}</>;
+}
+
 export function FuelAccountSummary({account,compact=false,heatingShare}:{account:FuelAccountView|null|undefined;compact?:boolean;heatingShare?:number}){
  if(!account)return <p className="muted">Δεν υπάρχουν ακόμη στοιχεία κατανάλωσης θέρμανσης.</p>;
  const creditLiters=account.credit_liters??null;
  return <div className="fuel-account-summary"><p className="fuel-settled-banner">Ιστορική περίοδος: κλειστή · Δεν μεταφέρονται παλαιές οφειλές</p>
   {heatingShare!==undefined&&<p className="fuel-settled-banner"><strong>Συντελεστής θέρμανσης {account.apartment_code}: {heatingShare.toLocaleString("el-GR",{maximumFractionDigits:2})}%</strong> · Χρησιμοποιείται μαζί με τις ώρες λειτουργίας για τον επιμερισμό του πετρελαίου. Δεν χρησιμοποιείται για τα κοινόχρηστα.</p>}
   <div className="fuel-metrics">
-   <article><small>Μεταφερόμενη πίστωση θέρμανσης</small><strong>{account.opening?money(Math.max(0,account.opening.deposited_cents-account.opening.estimated_consumed_cents)):'—'}</strong><span>{account.opening?'Πίστωση από το ιστορικό αρχείο, προς συμφωνία με τα πραγματικά παραστατικά':'Δεν έχει επιβεβαιωθεί αρχική πίστωση'}</span></article>
-   <article><small>Νέες καταθέσεις</small><strong>{account.opening&&account.deposits_cents!==null?money(Math.max(0,account.deposits_cents-account.opening.deposited_cents)):'—'}</strong><span>Πληρωμές μετά τη μεταφορά υπολοίπου</span></article>
+   <article><small>Μεταφερόμενη πίστωση θέρμανσης</small><strong>{account.opening?money(Math.max(0,account.opening.deposited_cents-account.opening.estimated_consumed_cents)):'—'}</strong><span>{account.opening?'Πίστωση από το ιστορικό αρχείο, προς συμφωνία με τα πραγματικά παραστατικά':'Δεν έχει επιβεβαιωθεί αρχική πίστωση'}</span><FuelLotStatus lots={(account.credit_lots||[]).filter(l=>l.kind==='opening')} sharedWith={account.shared_with}/></article>
+   <article><small>Νέες καταθέσεις</small><strong>{account.opening&&account.deposits_cents!==null?money(Math.max(0,account.deposits_cents-account.opening.deposited_cents)):'—'}</strong><span>Πληρωμές μετά τη μεταφορά υπολοίπου</span><FuelLotStatus lots={(account.credit_lots||[]).filter(l=>l.kind==='deposit')} sharedWith={account.shared_with}/></article>
    <article><small>Εκτιμώμενη νέα κατανάλωση (€)</small><strong>{money(account.estimated_cost_cents)}</strong><span>Εκτίμηση από κατανάλωση, όχι τιμολόγιο</span></article>
    <article><small>Υπόλοιπο πίστωσης θέρμανσης</small><strong>{account.estimated_balance_cents===null?'—':money(account.estimated_balance_cents)}</strong><span>{account.estimated_balance_cents===null?'Απαιτείται επιβεβαίωση αρχικού υπολοίπου':account.estimated_balance_cents<0?'Η εκτιμώμενη κατανάλωση ξεπερνά τις καταθέσεις. Εκτίμηση, όχι τιμολόγιο':'Μεταφερόμενη πίστωση + νέες πληρωμές − εκτιμώμενη νέα κατανάλωση'}</span></article>
    <article><small>Εκτιμώμενες ώρες που απομένουν</small><strong>{account.remaining_hours===null?'—':fmtHours(account.remaining_hours)}</strong><span>Από τα λίτρα της πίστωσης και την εκτιμώμενη κατανάλωση ανά ώρα</span></article>
