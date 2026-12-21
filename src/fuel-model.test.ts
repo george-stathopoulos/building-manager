@@ -7,7 +7,7 @@ const apartments=[
 ];
 const settings={liters_per_cm:20,price_cents_per_liter:100};
 describe('fuel accounting from physical measurements',()=>{
- it('excludes initial meter readings and uses raw hours for litres, weighted hours for costs',()=>{
+ it('excludes initial meter readings and splits litres and costs by weighted hours',()=>{
   const result=calculateFuelAccounts({
    apartments,settings,settledThrough:'2026-01-01',
    readings:[
@@ -22,8 +22,8 @@ describe('fuel accounting from physical measurements',()=>{
   expect(result.periodCount).toBe(1);
   expect(result.accounts[0].hours).toBe(10);
   expect(result.accounts[1].hours).toBe(20);
-  expect(result.accounts[0].estimated_liters).toBeCloseTo(200/3,2);
-  expect(result.accounts[1].estimated_liters).toBeCloseTo(400/3,2);
+  expect(result.accounts[0].estimated_liters).toBeCloseTo(100,2);
+  expect(result.accounts[1].estimated_liters).toBeCloseTo(100,2);
   expect(result.accounts[0].estimated_cost_cents).toBe(10000);
   expect(result.accounts[1].estimated_cost_cents).toBe(10000);
   expect(result.accounts[0].estimated_balance_cents).toBe(40000);

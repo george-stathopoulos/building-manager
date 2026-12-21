@@ -9,6 +9,7 @@ Updated 2026-12-20.
 - Heating balances may be negative. They are estimates, not invoices.
 - `0027_owner_fuel_credit.sql` records the owner's fuel: B3 opening credit €480.95 on 2026-04-22 and a €500 deposit on 2026-12-03. Invariant: the sum of all balances equals the value of the fuel left in the tank.
 - `0028_april_tank_reading.sql` corrects the 2026-04-22 tank reading to 31 cm and the B3 opening to €501.50 (620 L). Fuel books now equal the 50 cm dipstick reading of 2026-12-20 (1,000 L).
+- Since 2026-12-21 estimated litres per apartment are split by hours × heating share (as costs are), not by hours alone, so displayed litres match charges.
 - Fuel pricing is per lot since 2026-12-20 (administrator decision): opening credit keeps the stock price on its date, each deposit takes the price of the delivery closest in time, oldest lot first, then the latest price once credit runs out. A2 burns the owner's fuel held on B3 (`SHARED_FUEL`). This replaces the weighted average for new consumption; settled history is unchanged.
 - Known limit: a delivery inside an excluded interval (no heating hours) does not enter the weighted price. Save a reading on the delivery date.
 

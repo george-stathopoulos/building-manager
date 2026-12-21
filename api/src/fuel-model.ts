@@ -118,7 +118,9 @@ export function calculateFuelAccounts(input:Input):{accounts:FuelAccount[];exclu
   const averageCost=inventoryLiters>0?inventoryValueCents/inventoryLiters:input.settings.price_cents_per_liter;
   const totalLitersCenti=Math.round(liters*100);
   const weighted=hours.map((v,i)=>v*input.apartments[i].heating_share_bp);
-  const portions=distribute(totalLitersCenti,hours);
+  // Litres follow the same split as the charge (hours x heating share), so the litres shown match the cost.
+  const weightedForLiters=hours.map((v,i)=>v*input.apartments[i].heating_share_bp);
+  const portions=distribute(totalLitersCenti,weightedForLiters);
   const totalWeighted=weighted.reduce((a,b)=>a+b,0);
   const isHistorical=end.measured_on<=input.settledThrough;
   // Settled history stays at the average price. New fuel is charged from each apartment's own lots.
